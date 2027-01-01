@@ -1,0 +1,143 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// SQLite 不支持 enum，允许值靠代码层常量约束：
+// Role         = 'USER' | 'ADMIN'
+// ProductStatus = 'ACTIVE' | 'DRAFT' | 'ARCHIVED'
+// OrderStatus  = 'PENDING' | 'PAID' | 'SHIPPED' | 'COMPLETED' | 'CANCELLED'
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  passwordHash     String
+  name             String
+  role             String    @default("USER")
+
+  // ---- 会员字段 ----
+  memberLevel      Int       @default(0) // 0 普通 / 1 心悦1 / 2 心悦2 / 3 心悦3
+  totalSpentCents  Int       @default(0) // 累计实付（分），等级唯一依据
+  memberUpgradedAt DateTime?
+
+  createdAt DateTime  @default(now())
+  sessions  Session[]
+  orders    Order[]
+  cart      Cart?
+
+  @@index([memberLevel])
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  token     String    @unique // 存 hash，不存明文
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// 登录失败限流记录：按邮箱一行持久化，服务重启后锁定期仍生效（单进程本地部署无需 Redis）
+model LoginAttempt {
+  id          String    @id @default(cuid())
+  email       String    @unique
+  count       Int       @default(0) // 窗口内累计失败次数
+  windowStart DateTime // 滑动窗口起点
+  lockedUntil DateTime? // null=未锁定；有值=锁定截止时间
+}
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String     @unique
+  slug        String     @unique
+  description String?
+  products    Product[]
+}
+
+model Product {
+  id          String        @id @default(cuid())
+  name        String
+  slug        String        @unique
+  description String
+  priceCents  Int // 单位：分，禁止浮点
+  stock       Int           @default(0)
+  imageUrl    String?
+  status      String        @default("ACTIVE")
+  categoryId  String
+  category    Category      @relation(fields: [categoryId], references: [id])
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  cartItems   CartItem[]
+  orderItems  OrderItem[]
+
+  @@index([categoryId])
+  @@index([status])
+}
+
+model Cart {
+  id     String     @id @default(cuid())
+  userId String     @unique
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items  CartItem[]
+}
+
+model CartItem {
+  id        String @id @default(cuid())
+  cartId    String
+  productId String
+  quantity  Int
+  cart      Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@unique([cartId, productId])
+}
+
+model Order {
+  id     String   @id @default(cuid())
+  orderNo String @unique
+  userId String
+  user   User     @relation(fields: [userId], references: [id])
+  status String      @default("PENDING")
+
+  // ---- 金额三段式（单位：分）----
+  subtotalCents   Int // 商品原价小计
+  discountCents   Int       @default(0) // 会员优惠额
+  totalCents      Int // 实付 = subtotal - discount
+
+  // ---- 会员快照（下单时冻结）----
+  memberLevelSnap Int @default(0)
+  discountRateBp  Int       @default(10000) // 基点：10000=无折扣,9800=9.8折
+
+  receiverName    String
+  receiverPhone   String
+  address         String
+  createdAt       DateTime  @default(now())
+  paidAt          DateTime?
+  items           OrderItem[]
+
+  @@index([userId, status])
+  @@index([status])
+}
+
+model OrderItem {
+  id             String  @id @default(cuid())
+  orderId        String
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String? // 商品物理删除后置空，保留历史
+  product        Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  nameSnapshot   String
+  imageSnap      String?
+  unitPriceCents Int
+  quantity       Int
+
+  @@index([orderId])
+}
